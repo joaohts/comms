@@ -125,9 +125,6 @@ func TestPendingQueriesUsePartialIndexes(t *testing.T) {
 		maintenanceInsert(t, s, fmt.Sprintf("msg_done_%03d", i), me, a.Agent.ID, "m_phone", "a_app", "handed_off", "", time.Now().Add(time.Hour).UnixMilli())
 	}
 	maintenanceInsert(t, s, "msg_pending", me, a.Agent.ID, "m_phone", "a_app", "queued", "", time.Now().Add(time.Hour).UnixMilli())
-	if _, e := s.DB.Exec(`ANALYZE`); e != nil {
-		t.Fatal(e)
-	}
 	now := Now()
 	plan := maintenancePlan(t, s, `SELECT `+msgCols+` FROM messages `+pendingOutgoingTail, me, me, now, now, now, now, 256)
 	for _, line := range strings.Split(plan, "\n") {

@@ -707,11 +707,13 @@ func (s *Store) PendingOutgoing(limit int) ([]Message, error) {
 	return s.selectMessages(pendingOutgoingTail, s.Identity.MachineID, s.Identity.MachineID, now, now, now, now, limit)
 }
 
-// pendingOutgoingTail runs every second. Both of its state filters repeat the
-// pending_outgoing index predicate verbatim so SQLite reads only pending rows
-// instead of every message this machine ever sent.
-const pendingOutgoingTail = `WHERE sender_machine_id=? AND recipient_machine_id<>? AND state IN('queued','forwarded') AND next_attempt_at<=? AND expires_at>?
- AND (kind<>'message' OR NOT EXISTS (SELECT 1 FROM messages e WHERE e.sender_machine_id=messages.sender_machine_id AND e.kind='message'
+// pendingOutgoingTail runs every second and after every forward. It names the
+// pending_outgoing index outright: left to choose, SQLite's planner keeps
+// message_outgoing on a real database and reads every message this machine
+// ever sent. Both state filters repeat the index predicate verbatim, which
+// INDEXED BY requires.
+const pendingOutgoingTail = `INDEXED BY pending_outgoing WHERE sender_machine_id=? AND recipient_machine_id<>? AND state IN('queued','forwarded') AND next_attempt_at<=? AND expires_at>?
+ AND (kind<>'message' OR NOT EXISTS (SELECT 1 FROM messages e INDEXED BY pending_outgoing WHERE e.sender_machine_id=messages.sender_machine_id AND e.kind='message'
   AND e.recipient_machine_id=messages.recipient_machine_id AND e.recipient_agent_id=messages.recipient_agent_id
   AND e.state IN('queued','forwarded') AND e.next_attempt_at<=? AND e.expires_at>?
   AND (e.created_at<messages.created_at OR (e.created_at=messages.created_at AND e.id<messages.id))))
