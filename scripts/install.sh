@@ -18,6 +18,7 @@ legacy_explicit=0
 service_key_file=""
 service_key_explicit=0
 allow_insecure=0
+porter=0
 start=1
 service=1
 skills=1
@@ -88,6 +89,7 @@ Usage: scripts/install.sh [options]
   --legacy-proxy-url URL Forward non-/v1 HTTP paths to legacy broker
   --broker-service-key-file PATH  Private shared broker API key (server and client)
   --allow-insecure      Allow HTTP broker URLs for trusted local testing
+  --porter              Run porter (agent state, phone notifications) in the node
   --replace-legacy      Explicitly back up and replace legacy CLI/skill files
   --skip-skills         Do not install open-comms integrations or shell alias
   --skip-codex-alias     Do not configure the Codex shell shortcut
@@ -109,6 +111,7 @@ while (($#)); do
         --broker-service-key-file) service_key_file=$2; service_key_explicit=1 ;;
       esac; shift 2 ;;
     --allow-insecure) allow_insecure=1; shift ;;
+    --porter) porter=1; shift ;;
     --replace-legacy) replace_legacy=1; shift ;;
     --skip-skills) skills=0; shift ;;
     --skip-codex-alias) codex_alias=0; shift ;;
@@ -146,7 +149,7 @@ elif unit.is_file():
     for line in unit.read_text().splitlines():
         if line.startswith('ExecStart='): args=shlex.split(line.partition('=')[2]); break
 def value(flag): return args[args.index(flag)+1].replace('%%','%') if flag in args else ''
-print(json.dumps({'data_dir':value('--data-dir'),'broker_listen':value('--broker-listen'),'legacy_proxy':value('--legacy-proxy-url'),'service_key_file':value('--broker-service-key-file'),'allow_insecure':'--allow-insecure' in args}))
+print(json.dumps({'data_dir':value('--data-dir'),'broker_listen':value('--broker-listen'),'legacy_proxy':value('--legacy-proxy-url'),'service_key_file':value('--broker-service-key-file'),'allow_insecure':'--allow-insecure' in args,'porter':'--porter' in args}))
 PY
 )
   existing_data=$(python3 -c 'import json,sys;print(json.load(sys.stdin)["data_dir"])' <<< "$existing_config")
@@ -168,6 +171,8 @@ PY
   fi
   existing_insecure=$(python3 -c 'import json,sys;print(int(json.load(sys.stdin)["allow_insecure"]))' <<< "$existing_config")
   if (( existing_insecure )); then allow_insecure=1; fi
+  existing_porter=$(python3 -c 'import json,sys;print(int(json.load(sys.stdin)["porter"]))' <<< "$existing_config")
+  if (( existing_porter )); then porter=1; fi
 fi
 if [[ -n "$service_key_file" ]]; then
   python3 - "$service_key_file" <<'PY'
@@ -300,6 +305,7 @@ args=(serve --data-dir "$data_dir")
 [[ -z "$broker_listen" ]] || args+=(--broker-listen "$broker_listen")
 [[ -z "$legacy_proxy" ]] || args+=(--legacy-proxy-url "$legacy_proxy")
 (( allow_insecure == 0 )) || args+=(--allow-insecure)
+(( porter == 0 )) || args+=(--porter)
 
 if (( service )); then
   case $(uname -s) in
