@@ -128,7 +128,9 @@ CREATE INDEX IF NOT EXISTS message_history ON messages(created_at,id);
 		}
 	}
 	if _, e = db.Exec(`CREATE INDEX IF NOT EXISTS receipt_obligations ON messages(receipt_pending) WHERE receipt_pending=1;
- CREATE INDEX IF NOT EXISTS active_expiry ON messages(expires_at) WHERE state IN('queued','forwarded','received');
+ DROP INDEX IF EXISTS active_expiry;
+ CREATE INDEX IF NOT EXISTS live_expiry ON messages(expires_at) WHERE state IN('queued','forwarded','received','uncertain');
+ CREATE INDEX IF NOT EXISTS pending_outgoing ON messages(sender_machine_id,recipient_machine_id,recipient_agent_id,created_at,id) WHERE state IN('queued','forwarded');
  CREATE INDEX IF NOT EXISTS agent_session_history ON agent_sessions(agent_id);`); e != nil {
 		db.Close()
 		return nil, e
@@ -702,13 +704,21 @@ func (s *Store) PendingIncoming(limit int) ([]Message, error) {
 // would fill the window and starve every other recipient behind it.
 func (s *Store) PendingOutgoing(limit int) ([]Message, error) {
 	now := Now()
-	return s.selectMessages(`WHERE sender_machine_id=? AND recipient_machine_id<>? AND state IN('queued','forwarded') AND next_attempt_at<=? AND expires_at>?
- AND (kind<>'message' OR NOT EXISTS (SELECT 1 FROM messages e WHERE e.sender_machine_id=messages.sender_machine_id AND e.kind='message'
+	return s.selectMessages(pendingOutgoingTail, s.Identity.MachineID, s.Identity.MachineID, now, now, now, now, limit)
+}
+
+// pendingOutgoingTail runs every second and after every forward. It names the
+// pending_outgoing index outright: left to choose, SQLite's planner keeps
+// message_outgoing on a real database and reads every message this machine
+// ever sent. Both state filters repeat the index predicate verbatim, which
+// INDEXED BY requires.
+const pendingOutgoingTail = `INDEXED BY pending_outgoing WHERE sender_machine_id=? AND recipient_machine_id<>? AND state IN('queued','forwarded') AND next_attempt_at<=? AND expires_at>?
+ AND (kind<>'message' OR NOT EXISTS (SELECT 1 FROM messages e INDEXED BY pending_outgoing WHERE e.sender_machine_id=messages.sender_machine_id AND e.kind='message'
   AND e.recipient_machine_id=messages.recipient_machine_id AND e.recipient_agent_id=messages.recipient_agent_id
   AND e.state IN('queued','forwarded') AND e.next_attempt_at<=? AND e.expires_at>?
   AND (e.created_at<messages.created_at OR (e.created_at=messages.created_at AND e.id<messages.id))))
- ORDER BY kind DESC,created_at,id LIMIT ?`, s.Identity.MachineID, s.Identity.MachineID, now, now, now, now, limit)
-}
+ ORDER BY kind DESC,created_at,id LIMIT ?`
+
 func (s *Store) selectMessages(tail string, args ...any) ([]Message, error) {
 	return selectMessagesDB(s.DB, tail, args...)
 }
@@ -812,13 +822,21 @@ func (s *Store) ApplyReceipt(peer string, r Receipt) error {
 	_, e = s.DB.Exec(`UPDATE messages SET state=?,failure_code=?,received_at=COALESCE(received_at,?),handed_off_at=CASE WHEN ?='handed_off' THEN ? ELSE handed_off_at END WHERE sender_machine_id=? AND id=?`, r.Status, r.Failure, Now(), r.Status, Now(), s.Identity.MachineID, r.OriginalID)
 	return e
 }
+
+// Expire ends every live message past its lifetime and deletes what no longer
+// needs keeping. An uncertain handoff expires too: it can no longer be retried
+// and would otherwise count against the agent's pending limit forever; it keeps
+// its failure code so the record still says the handoff may have happened.
+// Expired messages are deleted ExpiredRetention after their lifetime ended, so
+// they cannot pile up; handed-off history stays until an explicit prune.
 func (s *Store) Expire() error {
 	tx, e := s.DB.Begin()
 	if e != nil {
 		return e
 	}
 	defer tx.Rollback()
-	r, e := tx.Query(`SELECT `+msgCols+` FROM messages WHERE expires_at<=? AND state IN('queued','forwarded','received')`, Now())
+	now := Now()
+	r, e := tx.Query(`SELECT `+msgCols+` FROM messages WHERE expires_at<=? AND state IN('queued','forwarded','received','uncertain')`, now)
 	if e != nil {
 		return e
 	}
@@ -837,14 +855,18 @@ func (s *Store) Expire() error {
 		return e
 	}
 	for _, m := range all {
-		if _, e = tx.Exec(`UPDATE messages SET state='expired',failure_code='expired' WHERE sender_machine_id=? AND id=?`, m.SenderMachine, m.ID); e != nil {
+		code := "expired"
+		if m.State == "uncertain" && m.Failure != "" {
+			code = m.Failure
+		}
+		if _, e = tx.Exec(`UPDATE messages SET state='expired',failure_code=? WHERE sender_machine_id=? AND id=?`, code, m.SenderMachine, m.ID); e != nil {
 			return e
 		}
-		if e = s.receiptTx(tx, m, "expired", "expired"); e != nil {
+		if e = s.receiptTx(tx, m, "expired", code); e != nil {
 			return e
 		}
 	}
-	if _, e = tx.Exec(`DELETE FROM messages WHERE (pruned_at IS NOT NULL AND receipt_pending=0 OR kind='receipt') AND expires_at<=?`, Now()); e != nil {
+	if _, e = tx.Exec(`DELETE FROM messages WHERE expires_at<=? AND (kind='receipt' OR (receipt_pending=0 AND (pruned_at IS NOT NULL OR (state='expired' AND expires_at<=?))))`, now, now-ExpiredRetention.Milliseconds()); e != nil {
 		return e
 	}
 	return tx.Commit()

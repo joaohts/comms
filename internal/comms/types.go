@@ -21,6 +21,10 @@ var Version = "0.2.1"
 
 const ProtocolVersion = 1
 const MessageTTL = 7 * 24 * time.Hour
+
+// ExpiredRetention is how long an expired message stays readable (status,
+// history) after its lifetime ended, before maintenance deletes it.
+const ExpiredRetention = 24 * time.Hour
 const MaxBody = 64 << 10
 const MaxWire = 768 << 10
 const MaxHistory = 1 << 20

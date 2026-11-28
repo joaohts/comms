@@ -39,9 +39,36 @@ class ServiceKeyInstallerTests(unittest.TestCase):
                 output=subprocess.check_output([sys.executable,'-c',reader,str(home),str(config)],text=True)
                 self.assertEqual(json.loads(output)['service_key_file'],str(key))
                 script='set -euo pipefail\nexisting_config='+shlex.quote(output)+'\nservice_key_file=""\n'+inherit
-                script+='\ndata_dir=/fixture/data\nbroker_listen=""\nlegacy_proxy=""\nallow_insecure=0\nargs=(serve --data-dir "$data_dir")'+args+'\nprintf "%s\\n" "${args[@]}"\n'
+                script+='\ndata_dir=/fixture/data\nbroker_listen=""\nlegacy_proxy=""\nallow_insecure=0\nporter=0\nargs=(serve --data-dir "$data_dir")'+args+'\nprintf "%s\\n" "${args[@]}"\n'
                 result=subprocess.check_output(['bash','-c',script],text=True).splitlines()
                 self.assertEqual(result[result.index('--broker-service-key-file')+1],str(key))
+
+    def test_upgrade_preserves_porter_on_both_platforms(self):
+        reader=SOURCE.split('existing_config=$(python3',1)[1].split("<<'PY'\n",1)[1].split('\nPY\n',1)[0]
+        inherit=SOURCE.split('  existing_insecure=$(',1)[1].split('\nfi\n',1)[0]
+        args=SOURCE.split('args=(serve --data-dir "$data_dir")',1)[1].split('\nif (( service )); then',1)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);home=root/'fixture';config=root/'config'
+            plist=home/'Library/LaunchAgents/com.joaohts.comms.plist'
+            unit=config/'systemd/user/comms-node.service'
+            plist.parent.mkdir(parents=True);unit.parent.mkdir(parents=True)
+            for platform in ('mac','linux'):
+                for had_porter in (True,False):
+                    argv=['/fixture/comms','serve','--data-dir','/fixture/data']+(['--porter'] if had_porter else [])
+                    if platform=='mac':
+                        plist.write_bytes(plistlib.dumps({'ProgramArguments':argv}))
+                    else:
+                        plist.unlink(missing_ok=True);unit.write_text('ExecStart='+shlex.join(argv)+'\n')
+                    output=subprocess.check_output([sys.executable,'-c',reader,str(home),str(config)],text=True)
+                    self.assertEqual(json.loads(output)['porter'],had_porter)
+                    script='set -euo pipefail\nexisting_config='+shlex.quote(output)+'\nallow_insecure=0\nporter=0\n  existing_insecure=$('+inherit
+                    script+='\ndata_dir=/fixture/data\nservice_key_file=""\nbroker_listen=""\nlegacy_proxy=""\nargs=(serve --data-dir "$data_dir")'+args+'\nprintf "%s\\n" "${args[@]}"\n'
+                    result=subprocess.check_output(['bash','-c',script],text=True).splitlines()
+                    self.assertEqual('--porter' in result,had_porter,(platform,had_porter,result))
+
+    def test_porter_option_is_accepted_and_documented(self):
+        self.assertIn('    --porter) porter=1; shift ;;',SOURCE)
+        self.assertIn('  --porter  ',SOURCE.split('usage() {',1)[1].split('EOF',2)[1])
 
 
 if __name__=='__main__':unittest.main()
