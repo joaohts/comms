@@ -23,8 +23,18 @@ func (a *app) sendFile(ctx context.Context, sessionID string, q comms.FileSendRe
 	if err = a.c.Do(ctx, "POST", "/v1/files", q, &t); err != nil {
 		return t, err
 	}
+	// "received" is also the moment between the file reaching the other machine
+	// and its agent taking the message, so it only ends the wait once it lasts.
 	deadline := time.Now().Add(wait)
-	for t.State == "sending" && t.MessageState != "received" && time.Now().Before(deadline) {
+	var received time.Time
+	for t.State == "sending" && time.Now().Before(deadline) {
+		if t.MessageState != "received" {
+			received = time.Time{}
+		} else if received.IsZero() {
+			received = time.Now()
+		} else if time.Since(received) > receivedGrace {
+			break
+		}
 		if err = pause(ctx, 200*time.Millisecond); err != nil {
 			return t, err
 		}
@@ -34,6 +44,10 @@ func (a *app) sendFile(ctx context.Context, sessionID string, q comms.FileSendRe
 	}
 	return t, nil
 }
+
+// receivedGrace is how long a file may sit on the recipient's machine before
+// send-file stops waiting for the agent to take it.
+var receivedGrace = 5 * time.Second
 
 func compactTransfer(t comms.FileTransfer) map[string]any {
 	out := map[string]any{"id": t.ID, "state": t.State, "stage": t.Stage, "pieces_sent": t.PiecesSent, "pieces_total": t.PiecesTotal}
@@ -82,7 +96,7 @@ func (a *app) sendFileCommand(ctx context.Context, args []string) error {
 	case t.Failure != "":
 		line += " " + t.Failure
 	case t.State == "sending" && t.MessageState == "received":
-		line += " (in the recipient's inbox; the recipient is not attached)"
+		line += " (on the recipient's machine; the agent has not taken it yet)"
 	case t.State == "sending":
 		line += fmt.Sprintf(" (%d/%d pieces; comms file-status %s)", t.PiecesSent, t.PiecesTotal, t.ID)
 	}
