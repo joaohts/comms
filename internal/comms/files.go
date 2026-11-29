@@ -350,6 +350,18 @@ func (s *Store) pruneTransferMessages(id string) {
 	}
 }
 
+// stripTransferMessages empties the transfer's pieces that were handed over,
+// keeping the rows. The sender counts those rows many times a second, and a
+// row's state sits behind its 85 KiB envelope, so without this every count
+// reads the whole file sent so far.
+func (s *Store) stripTransferMessages(id string) {
+	lo, hi := filePrefix(id), filePrefix(id)
+	hi = hi[:len(hi)-1] + "`"
+	if _, e := s.DB.Exec(`UPDATE messages SET body='',wire_envelope=NULL WHERE sender_machine_id=? AND id>=? AND id<? AND wire_envelope IS NOT NULL AND state='handed_off'`, s.Identity.MachineID, lo, hi); e != nil {
+		log.Printf("files strip: %v", e)
+	}
+}
+
 // pruneMessage drops the content of one finished message.
 func (s *Store) pruneMessage(m Message) {
 	if _, e := s.DB.Exec(`UPDATE messages SET body='',wire_envelope=NULL,pruned_at=? WHERE sender_machine_id=? AND id=? AND pruned_at IS NULL AND state IN('handed_off','undeliverable','expired')`, Now(), m.SenderMachine, m.ID); e != nil {
@@ -938,6 +950,7 @@ func (b *fileBridge) runOutgoing(o *outgoing) {
 		}
 		if done := max(0, c.done-1); done != t.PiecesSent {
 			t.PiecesSent = done
+			n.Store.stripTransferMessages(t.ID)
 			if time.Since(lastEvent) >= 250*time.Millisecond || done == t.PiecesTotal {
 				lastEvent = time.Now()
 				n.Store.updateTransfer(*t)
