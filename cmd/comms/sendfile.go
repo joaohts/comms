@@ -71,6 +71,7 @@ func (a *app) sendFileCommand(ctx context.Context, args []string) error {
 	name := f.String("name", "", "")
 	media := f.String("media-type", "", "")
 	wait := f.Duration("wait", 2*time.Minute, "")
+	window := f.Int("window", 0, "")
 	if err := parse(f, args); err != nil {
 		return err
 	}
@@ -81,7 +82,7 @@ func (a *app) sendFileCommand(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	t, err := a.sendFile(ctx, s.ID, comms.FileSendRequest{To: *to, Path: f.Arg(0), Caption: *caption, Name: *name, MediaType: *media}, *wait)
+	t, err := a.sendFile(ctx, s.ID, comms.FileSendRequest{To: *to, Path: f.Arg(0), Caption: *caption, Name: *name, MediaType: *media, Window: *window}, *wait)
 	if err != nil {
 		return err
 	}

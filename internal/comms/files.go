@@ -86,6 +86,9 @@ type FileSendRequest struct {
 	Caption   string `json:"caption,omitempty"`
 	Name      string `json:"name,omitempty"`
 	MediaType string `json:"media_type,omitempty"`
+	// Window overrides how many pieces may be unacknowledged at once (1–16;
+	// 0 = the default). It exists to tune transfers, not for ordinary use.
+	Window int `json:"window,omitempty"`
 }
 
 // FileTransfer is a transfer's status: the reply of POST /v1/files and
@@ -363,6 +366,7 @@ type outgoing struct {
 	caption string
 	spool   string
 	carrier string // the receiving machine's files agent id
+	window  int
 	ready   chan fileWire
 }
 
@@ -744,6 +748,12 @@ func (n *Node) SendFile(ctx context.Context, q FileSendRequest) (FileTransfer, e
 	if q.MediaType == "" {
 		q.MediaType = mime.TypeByExtension(strings.ToLower(filepath.Ext(q.Name)))
 	}
+	if q.Window < 0 || q.Window > 16 {
+		return zero, problem(400, "bad_window", "window must be between 1 and 16")
+	}
+	if q.Window == 0 {
+		q.Window = fileWindow
+	}
 	if len(q.MediaType) > 127 {
 		return zero, problem(400, "bad_media_type", "media type too long")
 	}
@@ -840,7 +850,7 @@ func (n *Node) SendFile(ctx context.Context, q FileSendRequest) (FileTransfer, e
 		discard()
 		return zero, e
 	}
-	o := &outgoing{t: t, caption: q.Caption, spool: copyTo, carrier: carrier, ready: make(chan fileWire, 1)}
+	o := &outgoing{t: t, caption: q.Caption, spool: copyTo, carrier: carrier, window: q.Window, ready: make(chan fileWire, 1)}
 	b.mu.Lock()
 	b.out[t.ID] = o
 	b.mu.Unlock()
@@ -913,7 +923,7 @@ func (b *fileBridge) runOutgoing(o *outgoing) {
 			return
 		}
 		// Pieces start once the offer was handed over, so none overtakes it.
-		for c.done >= 1 && next < t.PiecesTotal && c.live < fileWindow {
+		for c.done >= 1 && next < t.PiecesTotal && c.live < o.window {
 			size, e := f.ReadAt(buf, int64(next)*FilePiece)
 			if e != nil && e != io.EOF || size == 0 {
 				fail("unreadable")
