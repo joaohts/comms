@@ -92,6 +92,9 @@ func openPayload(identity Identity, peer Peer, env Envelope, incoming bool) (Pay
 	if p.Kind == "message" && (len([]byte(p.Body)) > MaxBody || !validWireID(p.SenderAgent) || !validWireID(p.RecipientAgent) || p.Receipt != nil) {
 		return p, problem(400, "bad_payload", "invalid message payload")
 	}
+	if p.File != nil && (p.Kind != "message" || !validFileInfo(p.File)) {
+		return p, problem(400, "bad_payload", "invalid file reference")
+	}
 	if p.Kind == "receipt" && (p.Receipt == nil || p.Body != "" || len(plain) > 4096) {
 		return p, problem(400, "bad_receipt", "invalid receipt payload")
 	}
@@ -103,7 +106,7 @@ func openPayload(identity Identity, peer Peer, env Envelope, incoming bool) (Pay
 
 func validReceiptFailure(code string) bool {
 	switch code {
-	case "", "agent_ended", "grant_revoked", "local_only", "expired", "receiver_output_failed", "receiver_disconnected", "receiver_disconnected_during_handoff", "node_restarted_during_handoff", "node_stopped_during_handoff", "node_stopping", "handoff_timeout", "adapter_error", "operator_cancelled", "operator_confirmed":
+	case "", "agent_ended", "grant_revoked", "local_only", "expired", "receiver_output_failed", "receiver_disconnected", "receiver_disconnected_during_handoff", "node_restarted_during_handoff", "node_stopped_during_handoff", "node_stopping", "handoff_timeout", "adapter_error", "operator_cancelled", "operator_confirmed", "file_missing":
 		return true
 	}
 	return false

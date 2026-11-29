@@ -80,9 +80,9 @@ func (a *app) run(ctx context.Context, args []string) error {
 	}
 	if a.compactOutput {
 		switch args[0] {
-		case "version", "--version", "open", "who", "agents", "identities", "post", "log", "inbox", "stream", "status":
+		case "version", "--version", "open", "who", "agents", "identities", "post", "send-file", "file-status", "log", "inbox", "stream", "status":
 		default:
-			return usageError("--compact supports open, who, agents, identities, post, log, inbox, stream, status and version; use --json for administrative details")
+			return usageError("--compact supports open, who, agents, identities, post, send-file, file-status, log, inbox, stream, status and version; use --json for administrative details")
 		}
 	}
 	if args[0] == "version" || args[0] == "--version" {
@@ -146,6 +146,10 @@ func (a *app) run(ctx context.Context, args []string) error {
 		return a.name(ctx, args)
 	case "post":
 		return a.post(ctx, args)
+	case "send-file":
+		return a.sendFileCommand(ctx, args)
+	case "file-status":
+		return a.fileStatus(ctx, args)
 	case "inbox", "log":
 		return a.history(ctx, args, args0 == "inbox")
 	case "resolve":
@@ -926,6 +930,9 @@ func (a *app) help() error {
   close [ALIAS]                         End current attachment
   who | identities | agents | sessions Discover agents and attachments
   post --to ADDRESS BODY                Queue a message (or --stdin/--file)
+  send-file --to ADDRESS [--caption TEXT] PATH
+                                      Send a file (up to 20 MB) to an agent
+  file-status TRANSFER_ID             Outcome of a file transfer
   inbox [AGENT] | log [AGENT]           Read-only pending mail or history
   stream [ALIAS]                       Receive mail in a harness-owned tool
   events                              Observe state without consuming mail

@@ -94,7 +94,7 @@ CREATE INDEX IF NOT EXISTS message_delivery ON messages(recipient_machine_id,rec
 CREATE INDEX IF NOT EXISTS message_outgoing ON messages(sender_machine_id,recipient_machine_id,state,next_attempt_at);
 CREATE INDEX IF NOT EXISTS message_expiry ON messages(expires_at);
 CREATE INDEX IF NOT EXISTS message_history ON messages(created_at,id);
-`)
+` + fileSchema)
 	if e != nil {
 		db.Close()
 		return nil, e
@@ -932,6 +932,9 @@ func (s *Store) History(agent string, limit int, cursor string, pending, remote 
 		}
 		m.Wire = nil
 		m.Hash = ""
+		one := []Message{m}
+		s.attachFiles(one)
+		m = one[0]
 		size := len(marshal(m)) + 1
 		if used+size > MaxHistory {
 			break

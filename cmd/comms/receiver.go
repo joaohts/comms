@@ -91,7 +91,7 @@ func (a *app) stream(ctx context.Context, args []string) error {
 			return json.NewEncoder(a.out).Encode(comms.Event{Type: "message", Message: &m})
 		}
 		// Keep peer-controlled terminal escapes/newlines inside a JSON string.
-		body, _ := json.Marshal(m.Body)
+		body, _ := json.Marshal(m.AgentBody())
 		label := ""
 		if m.Trust != "" {
 			label = "[" + m.Trust + "] "

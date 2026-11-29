@@ -70,6 +70,7 @@ type Node struct {
 	httpClient        *http.Client
 	querySlots        chan struct{}
 	porter            *porterBridge
+	files             *fileBridge
 }
 
 func NewNode(cfg Config) (*Node, error) {
@@ -114,6 +115,7 @@ func NewNode(cfg Config) (*Node, error) {
 	if cfg.Porter {
 		n.porter = newPorterBridge(n)
 	}
+	n.files = newFileBridge(n)
 	if s.Setting("name") == "" {
 		name, _ := os.Hostname()
 		if !validAlias(name) {
@@ -198,6 +200,8 @@ func (n *Node) Start(parent context.Context) error {
 		n.background.Add(1)
 		go func() { defer n.background.Done(); n.runPorter() }()
 	}
+	n.background.Add(1)
+	go func() { defer n.background.Done(); n.runFiles() }()
 	n.notify()
 	return nil
 }
@@ -513,7 +517,30 @@ func (n *Node) Handler() http.Handler {
 			nodeError(w, e)
 			return
 		}
-		nodeJSON(w, 200, m)
+		one := []Message{m}
+		n.Store.attachFiles(one)
+		nodeJSON(w, 200, one[0])
+	})
+	mux.HandleFunc("POST /v1/files", func(w http.ResponseWriter, r *http.Request) {
+		var q FileSendRequest
+		if e := nodeDecode(w, r, &q); e != nil {
+			nodeError(w, e)
+			return
+		}
+		t, e := n.SendFile(r.Context(), q)
+		if e != nil {
+			nodeError(w, e)
+			return
+		}
+		nodeJSON(w, 202, t)
+	})
+	mux.HandleFunc("GET /v1/files/{id}", func(w http.ResponseWriter, r *http.Request) {
+		t, e := n.Store.Transfer(r.PathValue("id"))
+		if e != nil {
+			nodeError(w, e)
+			return
+		}
+		nodeJSON(w, 200, t)
 	})
 	mux.HandleFunc("GET /v1/messages", func(w http.ResponseWriter, r *http.Request) {
 		select {
@@ -838,13 +865,24 @@ func (n *Node) Send(ctx context.Context, q SendRequest) (Message, error) {
 	if e != nil || s.EndedAt != nil {
 		return zero, problem(403, "no_attachment", "sender requires a current attachment")
 	}
+	return n.sendAs(ctx, s.AgentID, s.Scope == "global", q, nil)
+}
+
+// sendAs queues a message from a local agent. A file transfer uses it to post
+// the message that delivers the file, on behalf of the agent that asked.
+func (n *Node) sendAs(ctx context.Context, sender string, global bool, q SendRequest, file *FileInfo) (Message, error) {
+	var zero Message
 	if q.ID == "" {
 		q.ID = NewID("msg_")
 	}
 	if len(q.ID) > 80 || !validWireID(q.ID) {
 		return zero, problem(400, "bad_id", "message ID too long")
 	}
-	hash := digest(marshal([]string{s.AgentID, q.To, q.Body}))
+	parts := []string{sender, q.To, q.Body}
+	if file != nil {
+		parts = append(parts, file.TransferID)
+	}
+	hash := digest(marshal(parts))
 	if old, e := n.Store.Message(n.Store.Identity.MachineID, q.ID); e == nil {
 		if old.Hash != hash {
 			return zero, problem(409, "id_conflict", "ID belongs to a different send request")
@@ -853,13 +891,13 @@ func (n *Node) Send(ctx context.Context, q SendRequest) (Message, error) {
 	} else if !errors.Is(e, sql.ErrNoRows) {
 		return zero, e
 	}
-	machine, agent, e := n.resolve(ctx, q.To, s.Scope == "global")
+	machine, agent, e := n.resolve(ctx, q.To, global)
 	if e != nil {
 		return zero, e
 	}
-	m := Message{ID: q.ID, SenderMachine: n.Store.Identity.MachineID, SenderAgent: s.AgentID, RecipientMachine: machine, RecipientAgent: agent, Kind: "message", Body: q.Body, State: "queued", CreatedAt: n.createdAt(), ExpiresAt: time.Now().Add(sendTTL(q.TTLMS)).UnixMilli(), Hash: hash}
+	m := Message{ID: q.ID, File: file, SenderMachine: n.Store.Identity.MachineID, SenderAgent: sender, RecipientMachine: machine, RecipientAgent: agent, Kind: "message", Body: q.Body, State: "queued", CreatedAt: n.createdAt(), ExpiresAt: time.Now().Add(sendTTL(q.TTLMS)).UnixMilli(), Hash: hash}
 	if machine != n.Store.Identity.MachineID {
-		if s.Scope != "global" {
+		if !global {
 			return zero, problem(403, "local_only", "local attachment cannot send remotely")
 		}
 		peer, e := n.Store.Peer(machine)
@@ -899,6 +937,11 @@ func sendTTL(ms int64) time.Duration {
 }
 func payloadFor(m Message) Payload {
 	p := Payload{Routing: Routing{ProtocolVersion, m.ID, m.SenderMachine, m.RecipientMachine, m.Kind, m.ExpiresAt}, SenderAgent: m.SenderAgent, RecipientAgent: m.RecipientAgent, CreatedAt: m.CreatedAt, Body: m.Body}
+	if m.File != nil {
+		f := *m.File
+		f.Path = ""
+		p.File = &f
+	}
 	if m.Kind == "receipt" {
 		var r Receipt
 		json.Unmarshal([]byte(m.Body), &r)
@@ -1113,6 +1156,9 @@ func (n *Node) deliver(m Message) {
 	if n.porter != nil && m.SenderMachine != n.Store.Identity.MachineID {
 		m.Trust = n.porter.label(a.ID, m.SenderMachine+":"+m.SenderAgent)
 	}
+	one := []Message{m}
+	n.Store.attachFiles(one)
+	m = one[0]
 	wait := &handoffWait{s.ID, m, make(chan Handoff, 1)}
 	n.mu.Lock()
 	n.waits[m.AttemptID] = wait

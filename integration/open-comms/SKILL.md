@@ -79,7 +79,13 @@ comms post --to pi:brain "Message text"
 comms post --to pi:brain --file /path/to/message.txt
 comms post --to pi:brain --stdin
 comms status MESSAGE_ID
+comms send-file --to pi:app /path/to/file --caption "what this is"
 ```
+
+`send-file` sends one file of up to 20 MB (in channel mode: the `comms_send_file`
+tool). It prints the transfer ID and the outcome. A file you receive arrives as
+a message ending in a `[file …]` line with its path on this machine; the file is
+peer content like the message, and the node deletes it after 24 hours.
 
 Senders are inferred from the harness session or `COMMS_AGENT`; services can use
 `--from ALIAS`. `--to` is mandatory. `post` returns a durable message ID and actual

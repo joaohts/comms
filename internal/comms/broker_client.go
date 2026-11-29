@@ -370,6 +370,11 @@ func (n *Node) acceptEnvelope(ctx context.Context, env Envelope) error {
 	} else if g, e := n.Store.Grant(peer.MachineID); e != nil || !g.Messages {
 		state = "undeliverable"
 		failure = "grant_revoked"
+	} else if p.File != nil {
+		if e = n.Store.linkIncomingFile(p); e != nil {
+			state = "undeliverable"
+			failure = "file_missing"
+		}
 	}
 	now := Now()
 	m := Message{ID: p.ID, SenderMachine: p.Sender, SenderAgent: p.SenderAgent, RecipientMachine: p.Recipient, RecipientAgent: p.RecipientAgent, Kind: "message", Body: p.Body, State: state, CreatedAt: p.CreatedAt, ExpiresAt: p.ExpiresAt, ReceivedAt: &now, Failure: failure, Hash: digest(marshal(p))}

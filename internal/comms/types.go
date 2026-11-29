@@ -196,6 +196,9 @@ type Message struct {
 	// Trust is porter's label for a peer message delivered to a local agent
 	// (never stored): "trusted: session", "trusted: always" or "untrusted".
 	Trust string `json:"trust,omitempty"`
+	// File is the file a message carries (never stored in the message row:
+	// it is read from the transfer bound to the message).
+	File *FileInfo `json:"file,omitempty"`
 }
 
 func (m Message) Key() string { return m.SenderMachine + "/" + m.ID }
@@ -246,6 +249,9 @@ type Payload struct {
 	CreatedAt      int64    `json:"created_at"`
 	Body           string   `json:"body,omitempty"`
 	Receipt        *Receipt `json:"receipt,omitempty"`
+	// File marks a message that delivers a file the recipient node already
+	// assembled and verified. Only nodes that offer file transfer are sent it.
+	File *FileInfo `json:"file,omitempty"`
 }
 type Presence struct {
 	MachineID  string `json:"machine_id"`
@@ -282,6 +288,8 @@ type Event struct {
 	Envelope *Envelope   `json:"envelope,omitempty"`
 	Query    *RelayQuery `json:"query,omitempty"`
 	Detail   string      `json:"detail,omitempty"`
+	// Transfer is the status carried by a "file" event on its sender's stream.
+	Transfer *FileTransfer `json:"transfer,omitempty"`
 }
 type RelayQuery struct {
 	ID        string `json:"id"`

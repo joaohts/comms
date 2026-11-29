@@ -189,4 +189,4 @@ survive restarts. See [brain integration](docs/BRAIN.md).
 - History inspection does not consume messages. Completed local history remains
   until explicitly pruned; minimal replay records survive until message expiry.
 
-See [API](docs/API.md) and [broker contract](docs/BROKER-CONTRACT.md).
+See [API](docs/API.md), [file transfer](docs/FILES.md) and [broker contract](docs/BROKER-CONTRACT.md).
