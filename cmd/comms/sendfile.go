@@ -71,11 +71,11 @@ func (a *app) sendFileCommand(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if a.jsonOutput {
-		return a.output(t)
-	}
 	if a.compactOutput {
 		return a.output(compactTransfer(t))
+	}
+	if a.jsonOutput {
+		return a.output(t)
 	}
 	line := t.ID + " " + t.State
 	switch {
@@ -103,7 +103,7 @@ func (a *app) fileStatus(ctx context.Context, args []string) error {
 	if err := a.c.Do(ctx, "GET", "/v1/files/"+url.PathEscape(args[0]), nil, &t); err != nil {
 		return err
 	}
-	if a.jsonOutput {
+	if a.jsonOutput && !a.compactOutput {
 		return a.output(t)
 	}
 	return a.output(compactTransfer(t))

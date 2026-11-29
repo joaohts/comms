@@ -45,6 +45,14 @@ func TestSendFileFollowsTheTransferToItsOutcome(t *testing.T) {
 	if err == nil || !errorsAs(err, &api) || api.Code != "hash_mismatch" || strings.TrimSpace(out.String()) != "ft_1 failed hash_mismatch" {
 		t.Fatalf("err=%v output=%q", err, out.String())
 	}
+	out.Reset()
+	if err := a.run(context.Background(), []string{"file-status", "ft_1", "--compact"}); err != nil {
+		t.Fatal(err)
+	}
+	var compact map[string]any
+	if json.Unmarshal(out.Bytes(), &compact) != nil || compact["failure_code"] != "hash_mismatch" || compact["sha256"] != nil {
+		t.Fatalf("compact status: %q", out.String())
+	}
 	if err := a.run(context.Background(), []string{"send-file", "build.log"}); err == nil {
 		t.Fatal("a missing --to must be refused")
 	}
