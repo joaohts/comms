@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -199,6 +200,8 @@ func TestClaudeChannelProtocolDeliveryReconnectAndClose(t *testing.T) {
 	if err := c.Do(ctx, "GET", "/v1/sessions", nil, &sessions); err != nil {
 		t.Fatal(err)
 	}
+	// The node's own files agent holds a session too.
+	sessions = slices.DeleteFunc(sessions, func(s comms.Session) bool { return s.Harness == "service" })
 	if len(sessions) != 1 || sessions[0].Harness != "claude" || sessions[0].Target != comms.ClaudeChannelTarget {
 		t.Fatalf("wrong channel attachment: %+v", sessions)
 	}
@@ -206,6 +209,7 @@ func TestClaudeChannelProtocolDeliveryReconnectAndClose(t *testing.T) {
 	w.tool("comms_open", map[string]any{"alias": "other"}, true)
 	var agents []comms.Agent
 	c.Do(ctx, "GET", "/v1/agents", nil, &agents)
+	agents = slices.DeleteFunc(agents, func(a comms.Agent) bool { return a.Alias == comms.FilesAlias })
 	if len(agents) != 1 {
 		t.Fatalf("failed alias change created an orphan: %+v", agents)
 	}
@@ -264,6 +268,12 @@ func TestClaudeChannelProtocolDeliveryReconnectAndClose(t *testing.T) {
 		}
 	}
 	w.tool("comms_post", map[string]any{"to": "sender", "text": "test reply"}, false)
+	attachment := filepath.Join(t.TempDir(), "note.txt")
+	if err := os.WriteFile(attachment, []byte("attached"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w.tool("comms_send_file", map[string]any{"to": "sender", "path": "note.txt"}, true)
+	w.tool("comms_send_file", map[string]any{"to": "sender", "path": attachment, "caption": "see attached"}, false)
 	w.tool("comms_close", map[string]any{}, false)
 	w.tool("comms_open", map[string]any{"alias": "receiver", "persistent": true}, false)
 	var reopened []comms.Session

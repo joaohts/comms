@@ -19,7 +19,8 @@ records, encrypted envelopes, receiver fencing, or acknowledgment semantics.
 | post / status MESSAGE | id, state, failure_code when present |
 | status | version, api_version, name, machine_id, broker_enabled, broker_connected |
 | log / inbox | messages with id, from, to, body, state, created_at, optional failure_code; next_cursor |
-| stream | message_id, sender_machine_id, sender_agent_id, body, and peer provenance |
+| stream | message_id, sender_machine_id, sender_agent_id, body, and peer provenance; file when one is attached |
+| send-file / file-status | id, state, stage, pieces_sent, pieces_total; failure_code, message_id, message_state when present |
 
 Native Codex deliveries use the same compact peer-content view as `stream
 --compact`: kind, authority, origin_authenticated, claims_verified, message_id,
@@ -55,6 +56,8 @@ Broker HTTPS termination is configured in front of its loopback listener.
 | GET /v1/messages | Read-only history/inbox filters and pagination |
 | GET /v1/messages/{id} | Message status |
 | POST /v1/messages/{id}/resolve | Explicit operator resolution of uncertain handoff |
+| POST /v1/files | Send a file to an agent; see [File transfer](FILES.md) |
+| GET /v1/files/{id} | Status of a file transfer |
 | POST /v1/prune | Prune completed content, retain replay headers until expiry |
 | GET /v1/who | Local plus granted remote discovery |
 | GET/PUT /v1/peers[/{id}] | List/import out-of-band verified public identities |

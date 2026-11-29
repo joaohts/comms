@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -739,6 +740,8 @@ func TestNodeIntegrationAgentNamespaceAndTakeover(t *testing.T) {
 	f.call(t, "GET", "/v1/sessions/"+persistent.Session.ID+"/stream", nil, 410, nil)
 	var saved []Agent
 	f.call(t, "GET", "/v1/agents?persistent=true", nil, 200, &saved)
+	// The node's own files agent is saved too; it is not this test's subject.
+	saved = slices.DeleteFunc(saved, func(a Agent) bool { return a.Alias == FilesAlias })
 	if len(saved) != 1 || saved[0].ID != persistent.Agent.ID {
 		t.Fatal("persistent identity not discoverable by name/list")
 	}
