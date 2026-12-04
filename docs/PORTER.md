@@ -319,10 +319,34 @@ prompts. An untrusted order → the agent runs `comms porter ask-trust` (a
 ## Approvals (`comms porter ask`)
 
 The PermissionRequest hook installed by `comms porter install-hooks`:
-- `approvals = auto`: if the machine has a display and HID idle < `idle_threshold`
-  → return `ask` at once (normal terminal prompt). Otherwise ask the phone.
+- Claude shows its terminal dialog while the hook runs and applies whichever
+  answers first, the dialog or the hook. So asking the phone never takes the
+  prompt away from the terminal: both are open, the first answer wins.
+- `approvals = auto`:
+  - no display, or HID idle ≥ `idle_threshold` → ask the phone at once
+    (`auto:away`);
+  - at the machine, and the session's terminal is known (a Ghostty terminal
+    that Agent Monitor mapped in `~/.claude/agent-monitor-ghostty-map.json`):
+    the hook keeps watching. The phone is asked when the machine goes idle, or
+    when the prompt has waited `idle_threshold` (at most 45 s) and that
+    terminal is not the focused one of the front Ghostty window
+    (`auto:unfocused`). While the owner is looking at the session, the phone
+    stays silent;
+  - at the machine and the terminal is not known → terminal only
+    (`auto:present`), as before.
 - `phone` → always ask the phone; `terminal` → never.
 - Phone answer `Allow` → allow, `Deny` → deny; timeout or any error → `ask`.
+- Claude does not tell the hook that the dialog was answered. The hook treats
+  the prompt as settled at the terminal when the tool call (found in the
+  transcript by tool name and input) has its `tool_result`, when the allowed
+  Bash command is seen running as a child of the hook's Claude process, or
+  when a later prompt of the same session starts. It then withdraws the phone
+  question (audit result `terminal`) and records the agent as running again,
+  so it does not read as needing the owner while the command runs. A tool
+  other than Bash that runs for long after being allowed is noticed only when
+  it ends.
+- The hook returns by `ask_timeout` + 50 s. A prompt left unanswered that long
+  with nobody asked gets the ordinary agent-status push.
 - Every approval is appended to `<data-dir>/porter/audit.jsonl`.
 - Claude's command hooks time out after 600 s by default; install-hooks sets the
   PermissionRequest hook `timeout` to `ask_timeout + 60s` (others 30 s), and the

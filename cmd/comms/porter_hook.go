@@ -190,24 +190,49 @@ func (a *app) porterHook(ctx context.Context, env porterEnv, args []string) erro
 }
 
 // permissionRequest records the needs_you event and decides the prompt:
-// allow | deny | ask. When the phone is asked, the needs_you transition is
-// marked so porter sends the permission notify's push and not also the
-// agent-status push; if the question cannot be sent, the event is recorded
-// again unmarked so the status push still goes out.
+// allow | deny | ask. Claude keeps its terminal dialog open and answerable
+// while this hook runs, so "the phone is asked" always means "the phone too".
+//
+// When the phone is, or may yet be, asked, the needs_you transition is marked
+// so porter sends the permission notify's push and not also the agent-status
+// push; if no question goes out and the prompt is still open, the event is
+// recorded again unmarked so the status push still goes out.
 func (a *app) permissionRequest(ctx context.Context, env porterEnv, in hookInput, e porter.Event) string {
-	cfg, phone := a.approvalRoute(env, in)
+	cfg, route := a.approvalRoute(env, in)
 	_, err := applyEvent(env.state, e, func(s *porter.State, ag *porter.Agent) {
-		if phone {
+		if route != routeTerminal {
 			s.MarkPhoneAsk(ag)
 		}
 	})
 	if err != nil {
 		fmt.Fprintln(a.errOut, "porter hook:", err)
 	}
-	if !phone {
+	if route == routeTerminal {
 		return "ask"
 	}
-	decision, sent := a.askPhone(ctx, env, in, cfg)
+	watch := newPromptWatch(env, in)
+	defer watch.done()
+	deadline := time.Now().Add(cfg.AskTimeout + promptBudgetOver)
+	mode := cfg.Approvals
+	if route == routeWatch {
+		var settled bool
+		if mode, settled = a.awaitPhoneTurn(ctx, cfg, in, watch, deadline); mode == "" {
+			record := auditRecord{Kind: porter.NotifyPermission, Agent: in.SessionID, Text: toolText(in, 300), Mode: "auto:present", Result: "ask"}
+			if settled {
+				record.Result = "terminal"
+				a.resumedAtTerminal(env, in, e, watch)
+			} else {
+				applyEvent(env.state, e) // still open and nobody was asked: let the status push go
+			}
+			audit(env, record)
+			return "ask"
+		}
+	}
+	timeout := cfg.AskTimeout
+	if route == routeWatch {
+		timeout = min(timeout, time.Until(deadline))
+	}
+	decision, sent := a.askPhone(ctx, env, in, mode, timeout, watch)
 	if !sent {
 		applyEvent(env.state, e)
 	}
@@ -218,34 +243,87 @@ func (a *app) permissionRequest(ctx context.Context, env porterEnv, in hookInput
 	return decision
 }
 
-// approvalRoute reports whether a PermissionRequest goes to the phone,
-// auditing the ones that stay at the terminal.
-func (a *app) approvalRoute(env porterEnv, in hookInput) (porter.Config, bool) {
+// resumedAtTerminal records that the agent went on after its prompt was
+// answered at the terminal: no hook fires for that, and the agent would
+// otherwise read as needing the owner until its turn ends. A prompt replaced
+// by a later one is left alone: the later prompt owns the state.
+func (a *app) resumedAtTerminal(env porterEnv, in hookInput, e porter.Event, watch *promptWatch) {
+	if watch.settledBy() == settledSuperseded {
+		return
+	}
+	applyEvent(env.state, porter.Event{Agent: in.SessionID, Harness: e.Harness, Kind: porter.KindPrompt})
+}
+
+type approvalRouteKind int
+
+const (
+	routeTerminal approvalRouteKind = iota // terminal only
+	routePhone                             // ask the phone now
+	routeWatch                             // owner present: ask the phone once they are not looking
+)
+
+// approvalRoute reports where a PermissionRequest goes, auditing the ones
+// that stay at the terminal.
+func (a *app) approvalRoute(env porterEnv, in hookInput) (porter.Config, approvalRouteKind) {
 	cfg, err := porter.LoadConfig(porter.ConfigPath())
 	record := auditRecord{Kind: porter.NotifyPermission, Agent: in.SessionID, Text: toolText(in, 300), Mode: cfg.Approvals, Result: "ask"}
 	if err != nil || !cfg.Exists {
 		record.Mode = "unconfigured"
 		audit(env, record)
-		return cfg, false
+		return cfg, routeTerminal
 	}
 	switch cfg.Approvals {
 	case porter.ApprovalsTerminal:
 		audit(env, record)
-		return cfg, false
+		return cfg, routeTerminal
 	case porter.ApprovalsAuto:
 		if idle, ok := hidIdle(); ok && idle < cfg.IdleThreshold {
-			record.Mode = "auto:present"
-			audit(env, record)
-			return cfg, false
+			// At the machine. Where the session's terminal is known, the
+			// prompt is watched; elsewhere it stays at the terminal.
+			if sessionFocus(in.SessionID) == focusUnknown {
+				record.Mode = "auto:present"
+				audit(env, record)
+				return cfg, routeTerminal
+			}
+			return cfg, routeWatch
 		}
 	}
-	return cfg, true
+	return cfg, routePhone
 }
 
-// askPhone asks the approvers: allow | deny | ask. sent is false when no
+// awaitPhoneTurn waits, with the owner at the machine, until the phone
+// should be asked too: the machine went idle ("auto:away"), or the prompt
+// has waited the grace period and the session's terminal is not the one in
+// front ("auto:unfocused"). It returns "" when that never happened: the
+// prompt was settled at the terminal (settled true) or time ran out.
+func (a *app) awaitPhoneTurn(ctx context.Context, cfg porter.Config, in hookInput, watch *promptWatch, deadline time.Time) (mode string, settled bool) {
+	start := time.Now()
+	grace := promptGrace(cfg.IdleThreshold)
+	for {
+		if watch.settled() {
+			return "", true
+		}
+		if time.Until(deadline) < promptMinWindow {
+			return "", false
+		}
+		if idle, ok := hidIdle(); !ok || idle >= cfg.IdleThreshold {
+			return "auto:away", false
+		}
+		if time.Since(start) >= grace && sessionFocus(in.SessionID) == focusElsewhere {
+			return "auto:unfocused", false
+		}
+		select {
+		case <-ctx.Done():
+			return "", false
+		case <-time.After(promptTick):
+		}
+	}
+}
+
+// askPhone asks the approvers: allow | deny | ask, withdrawing the question
+// when the prompt is settled at the terminal first. sent is false when no
 // question went out (node down, no approver reachable).
-func (a *app) askPhone(ctx context.Context, env porterEnv, in hookInput, cfg porter.Config) (decision string, sent bool) {
-	mode := cfg.Approvals
+func (a *app) askPhone(ctx context.Context, env porterEnv, in hookInput, mode string, timeout time.Duration, watch *promptWatch) (decision string, sent bool) {
 	if mode == porter.ApprovalsAuto {
 		mode = "auto:away"
 	}
@@ -253,16 +331,48 @@ func (a *app) askPhone(ctx context.Context, env porterEnv, in hookInput, cfg por
 		a.c = client.New(env.socket)
 		defer a.c.Close()
 	}
-	ctx, cancel := context.WithTimeout(ctx, cfg.AskTimeout+5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeout+5*time.Second)
 	defer cancel()
-	result, id, err := a.ask(ctx, env, comms.PorterQuestionRequest{Kind: porter.NotifyPermission, Text: toolText(in, 300), Agent: in.SessionID, TimeoutMS: cfg.AskTimeout.Milliseconds()}, mode)
+	// The watcher only reads files; the client stays with this goroutine.
+	stop, stopped, tick := make(chan struct{}), make(chan struct{}), promptTick
+	defer func() { close(stop); <-stopped }()
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(tick):
+				if watch.settled() {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	q := comms.PorterQuestionRequest{Kind: porter.NotifyPermission, Text: toolText(in, 300), Agent: in.SessionID, TimeoutMS: timeout.Milliseconds()}
+	out, err := a.question(ctx, q)
+	record := auditRecord{Kind: q.Kind, ID: out.ID, Agent: q.Agent, Text: clipText(q.Text, 300), Mode: mode, By: out.By, Result: "timeout"}
 	switch {
+	case err != nil && out.ID != "" && ctx.Err() != nil && watch.settled():
+		// Withdrawn because the terminal answered.
+		out.State, record.Result = "cancelled", "terminal"
+		defer a.resumedAtTerminal(env, in, porter.Event{Harness: "claude"}, watch)
 	case err != nil:
-		return "ask", id != ""
-	case result == "allow":
-		return "allow", true
-	case result == "deny":
-		return "deny", true
+		record.Result, record.Error = "error", err.Error()
+		audit(env, record)
+		return "ask", out.ID != ""
+	case out.State == "answered" && out.Choice == "Allow":
+		record.Result = "allow"
+	case out.State == "answered" && out.Choice == "Deny":
+		record.Result = "deny"
+	case out.State == "cancelled":
+		record.Result = "cancelled"
+	}
+	audit(env, record)
+	recordDecision(env, q.Agent, out)
+	if record.Result == "allow" || record.Result == "deny" {
+		return record.Result, true
 	}
 	return "ask", true
 }
