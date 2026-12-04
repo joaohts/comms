@@ -315,9 +315,11 @@ if (( service )); then
       python3 - "$plist" "$target" "$data_dir" "${args[@]}" <<'PY'
 import plistlib,sys
 path,binary,data=sys.argv[1:4]
+# ProcessType Standard: as a Background job macOS throttles the node's CPU and
+# disk on a busy machine, and every comms call then takes seconds or times out.
 job={'Label':'com.joaohts.comms','ProgramArguments':[binary]+sys.argv[4:],
      'RunAtLoad':True,'KeepAlive':True,'ThrottleInterval':5,
-     'ProcessType':'Background','Umask':0o077,'ExitTimeOut':15,
+     'ProcessType':'Standard','Umask':0o077,'ExitTimeOut':15,
      'StandardOutPath':data+'/logs/service.out.log',
      'StandardErrorPath':data+'/logs/service.err.log'}
 with open(path,'wb') as f: plistlib.dump(job,f)
