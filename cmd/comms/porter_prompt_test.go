@@ -21,12 +21,13 @@ import (
 // owner is: at the machine (idle below the threshold) with the given focus.
 func promptTestClock(t *testing.T, focus *atomic.Int32) {
 	t.Helper()
-	oldTick, oldOver, oldMin, oldIdle, oldFocus := promptTick, promptBudgetOver, promptMinWindow, hidIdle, sessionFocus
+	oldTick, oldOver, oldMin, oldIdle, oldFocus, oldRunning := promptTick, promptBudgetOver, promptMinWindow, hidIdle, sessionFocus, bashToolRunning
+	bashToolRunning = func(string, time.Time) bool { return false }
 	promptTick, promptBudgetOver, promptMinWindow = 5*time.Millisecond, 300*time.Millisecond, 100*time.Millisecond
 	hidIdle = func() (time.Duration, bool) { return time.Millisecond, true }
 	sessionFocus = func(string) focusState { return focusState(focus.Load()) }
 	t.Cleanup(func() {
-		promptTick, promptBudgetOver, promptMinWindow, hidIdle, sessionFocus = oldTick, oldOver, oldMin, oldIdle, oldFocus
+		promptTick, promptBudgetOver, promptMinWindow, hidIdle, sessionFocus, bashToolRunning = oldTick, oldOver, oldMin, oldIdle, oldFocus, oldRunning
 	})
 }
 
@@ -68,6 +69,45 @@ func lastAudit(t *testing.T, dataDir string) porter.AuditRecord {
 		t.Fatal(err)
 	}
 	return r
+}
+
+func TestBashToolInListing(t *testing.T) {
+	listing := strings.Join([]string{
+		"    1     0 10-02:03:04 /sbin/launchd",
+		"  100     1    03:00:00 /Users/x/.local/bin/claude --mcp-config {}",
+		"  200   100       00:40 /bin/zsh -c source /Users/x/.claude/shell-snapshots/snapshot-zsh-1.sh && eval 'aws logs   filter-log-events --x '\"'\"'y'\"'\"''",
+		"  201   100       05:00 /bin/zsh -c source /Users/x/.claude/shell-snapshots/snapshot-zsh-1.sh && eval 'sleep 600 && echo old'",
+		"  300   100       00:41 /bin/sh -c comms porter hook --harness claude",
+		"  301   300       00:41 comms porter hook --harness claude",
+		"  400     1       00:10 /bin/zsh -c source /Users/x/.claude/shell-snapshots/snapshot-zsh-9.sh && eval 'make deploy-everything'",
+	}, "\n")
+	needle := bashNeedle("aws logs   filter-log-events --x 'y'\nsecond line")
+	if needle != "aws logs   filter-log-events --x" {
+		t.Fatalf("needle: %q", needle)
+	}
+	if !bashToolInListing(listing, 301, needle, 45*time.Second) {
+		t.Fatal("running command not found")
+	}
+	if bashToolInListing(listing, 301, needle, 30*time.Second) {
+		t.Fatal("a process older than the prompt matched")
+	}
+	if bashToolInListing(listing, 301, bashNeedle("sleep 600 && echo old"), 45*time.Second) {
+		t.Fatal("an earlier command of the session matched")
+	}
+	if bashToolInListing(listing, 301, bashNeedle("make deploy-everything"), 45*time.Second) {
+		t.Fatal("another session's command matched")
+	}
+	if bashNeedle("ls -la") != "" || bashNeedle("'quoted' first") != "" {
+		t.Fatal("short needles must not match anything")
+	}
+	for in, want := range map[string]time.Duration{"00:05": 5 * time.Second, "01:02:03": 3723 * time.Second, "2-00:00:01": 48*time.Hour + time.Second} {
+		if got, ok := parseElapsed(in); !ok || got != want {
+			t.Fatalf("parseElapsed(%q) = %v %v", in, got, ok)
+		}
+	}
+	if _, ok := parseElapsed("x"); ok {
+		t.Fatal("bad etime accepted")
+	}
 }
 
 func TestParseFocus(t *testing.T) {
@@ -184,9 +224,21 @@ func TestHookStaysQuietWhileSessionIsInFront(t *testing.T) {
 		t.Fatalf("audit: %+v", r)
 	}
 	st, _ := state.Load()
-	if !st.PhoneAsked(*st.Agents["c1"]) {
-		t.Fatal("a prompt answered in front must not send the status push")
+	if ag := st.Agents["c1"]; ag.Status != porter.StatusRunning {
+		t.Fatalf("an agent answered at the terminal must read as running again: %+v", ag)
 	}
+
+	// The allowed command is seen running before it has a result.
+	transcriptLine(t, transcript, toolUseLine("toolu_long", "ls"))
+	started := time.Now().Add(60 * time.Millisecond)
+	bashToolRunning = func(string, time.Time) bool { return time.Now().After(started) }
+	if out := runHook(t, a, dataDir, "claude", in); !strings.Contains(out, `"behavior":"ask"`) || len(asked) != 0 {
+		t.Fatalf("command started: %q %d", out, len(asked))
+	}
+	if r := lastAudit(t, dataDir); r.Result != "terminal" {
+		t.Fatalf("audit: %+v", r)
+	}
+	bashToolRunning = func(string, time.Time) bool { return false }
 
 	// Left unanswered in front until time runs out: nobody was asked, so the
 	// status push goes out.

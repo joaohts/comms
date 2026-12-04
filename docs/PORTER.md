@@ -336,13 +336,15 @@ The PermissionRequest hook installed by `comms porter install-hooks`:
     (`auto:present`), as before.
 - `phone` → always ask the phone; `terminal` → never.
 - Phone answer `Allow` → allow, `Deny` → deny; timeout or any error → `ask`.
-- Claude does not tell the hook that the dialog was answered. The hook finds
-  the tool call in the transcript (same tool name and input) and treats its
-  `tool_result`, or a later prompt of the same session, as "settled at the
-  terminal": it withdraws the phone question (audit result `terminal`). A tool
-  that runs for long after being allowed writes its result only when it ends,
-  so its phone question can stay open until then or until it times out; an
-  answer given there has no effect.
+- Claude does not tell the hook that the dialog was answered. The hook treats
+  the prompt as settled at the terminal when the tool call (found in the
+  transcript by tool name and input) has its `tool_result`, when the allowed
+  Bash command is seen running as a child of the hook's Claude process, or
+  when a later prompt of the same session starts. It then withdraws the phone
+  question (audit result `terminal`) and records the agent as running again,
+  so it does not read as needing the owner while the command runs. A tool
+  other than Bash that runs for long after being allowed is noticed only when
+  it ends.
 - The hook returns by `ask_timeout` + 50 s. A prompt left unanswered that long
   with nobody asked gets the ordinary agent-status push.
 - Every approval is appended to `<data-dir>/porter/audit.jsonl`.

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -102,10 +103,10 @@ func parseFocus(front, mine string) focusState {
 
 // promptWatch finds out that a permission prompt was settled at the terminal:
 // the tool call's result shows up in the transcript (a denial and an
-// interrupt write one too), or a later prompt of the same session starts.
-// A tool that runs for long after being allowed writes its result only when
-// it ends, so the watch can learn of an allow late; it never reports a
-// prompt as settled while it is still open, unless a later prompt replaced it.
+// interrupt write one too), the allowed Bash command is seen running as a
+// child of Claude, or a later prompt of the same session starts. A tool
+// other than Bash that runs for long after being allowed writes its result
+// only when it ends, so the watch can learn of that allow late.
 type promptWatch struct {
 	mu        sync.Mutex // settled is called by the hook and by its watcher
 	paths     []string
@@ -115,10 +116,18 @@ type promptWatch struct {
 	toolUseID string
 	nonceFile string
 	nonce     string
+	since     time.Time
 }
 
+// Why a prompt counts as settled.
+const (
+	settledResult     = "result"     // the tool call has a result
+	settledStarted    = "started"    // the allowed command is running
+	settledSuperseded = "superseded" // a later prompt of the session started
+)
+
 func newPromptWatch(env porterEnv, in hookInput) *promptWatch {
-	w := &promptWatch{name: in.ToolName, input: in.ToolInput}
+	w := &promptWatch{name: in.ToolName, input: in.ToolInput, since: time.Now()}
 	for _, p := range []string{subagentPromptTranscript(in), in.TranscriptPath} {
 		if p == "" {
 			continue
@@ -227,27 +236,140 @@ func (w *promptWatch) findToolUse() {
 
 // settled reports whether the prompt was answered at the terminal or
 // replaced by a later one.
-func (w *promptWatch) settled() bool {
+func (w *promptWatch) settled() bool { return w.settledBy() != "" }
+
+// settledBy is why the prompt is settled, or "" while it is open.
+func (w *promptWatch) settledBy() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.nonceFile != "" {
 		if current, err := os.ReadFile(w.nonceFile); err == nil && string(current) != w.nonce {
-			return true
+			return settledSuperseded
 		}
 	}
 	w.findToolUse()
-	if w.toolUseID == "" {
-		return false
-	}
-	id, _ := json.Marshal(w.toolUseID)
-	for _, needle := range [][]byte{[]byte(`"tool_use_id":` + string(id)), []byte(`"tool_use_id": ` + string(id))} {
-		for i, path := range w.paths {
-			if bytes.Contains(readFrom(path, w.sizes[i]-1), needle) {
-				return true
+	if w.toolUseID != "" {
+		id, _ := json.Marshal(w.toolUseID)
+		for _, needle := range [][]byte{[]byte(`"tool_use_id":` + string(id)), []byte(`"tool_use_id": ` + string(id))} {
+			for i, path := range w.paths {
+				if bytes.Contains(readFrom(path, w.sizes[i]-1), needle) {
+					return settledResult
+				}
 			}
 		}
 	}
+	if w.name == "Bash" {
+		if command, _ := w.input["command"].(string); bashToolRunning(command, w.since) {
+			return settledStarted
+		}
+	}
+	return ""
+}
+
+// bashNeedle is the part of a Bash tool command that appears unchanged in
+// the process Claude starts for it: its first line up to the first single
+// quote (Claude passes the command inside single quotes). Too short a needle
+// would match unrelated commands, so it is then empty and nothing is matched.
+func bashNeedle(command string) string {
+	command = strings.TrimSpace(command)
+	if i := strings.IndexAny(command, "'\n"); i >= 0 {
+		command = command[:i]
+	}
+	if len(command) > 80 {
+		command = command[:80]
+	}
+	if command = strings.TrimSpace(command); len(command) < 8 {
+		return ""
+	}
+	return command
+}
+
+// bashToolRunning reports whether Claude has started the Bash tool command
+// since the prompt opened: a child of this hook's Claude process, begun
+// after since, that sources Claude's shell snapshot and carries the command.
+var bashToolRunning = func(command string, since time.Time) bool {
+	needle := bashNeedle(command)
+	if needle == "" || runtime.GOOS == "windows" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "ps", "-axww", "-o", "pid=,ppid=,etime=,command=").Output()
+	if err != nil {
+		return false
+	}
+	return bashToolInListing(string(out), os.Getpid(), needle, time.Since(since)+2*time.Second)
+}
+
+// bashToolInListing looks in a `ps -o pid=,ppid=,etime=,command=` listing for
+// the Bash tool process: a child of the nearest "claude" ancestor of self,
+// running at most maxAge, whose command has the snapshot path and the needle.
+func bashToolInListing(listing string, self int, needle string, maxAge time.Duration) bool {
+	type process struct {
+		ppid    int
+		age     time.Duration
+		command string
+	}
+	processes := map[int]process{}
+	for _, line := range strings.Split(listing, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 4 {
+			continue
+		}
+		pid, err1 := strconv.Atoi(fields[0])
+		ppid, err2 := strconv.Atoi(fields[1])
+		age, ok := parseElapsed(fields[2])
+		if err1 != nil || err2 != nil || !ok {
+			continue
+		}
+		processes[pid] = process{ppid: ppid, age: age, command: strings.Join(fields[3:], " ")}
+	}
+	claude := 0
+	for pid, hops := processes[self].ppid, 0; pid > 1 && hops < 6; pid, hops = processes[pid].ppid, hops+1 {
+		p, ok := processes[pid]
+		if !ok {
+			break
+		}
+		if filepath.Base(strings.Fields(p.command + " x")[0]) == "claude" {
+			claude = pid
+			break
+		}
+	}
+	if claude == 0 {
+		return false
+	}
+	needle = strings.Join(strings.Fields(needle), " ")
+	for _, p := range processes {
+		if p.ppid == claude && p.age <= maxAge && strings.Contains(p.command, "/shell-snapshots/") && strings.Contains(p.command, needle) {
+			return true
+		}
+	}
 	return false
+}
+
+// parseElapsed reads ps's etime: [[dd-]hh:]mm:ss.
+func parseElapsed(s string) (time.Duration, bool) {
+	days := 0
+	if d, rest, ok := strings.Cut(s, "-"); ok {
+		n, err := strconv.Atoi(d)
+		if err != nil {
+			return 0, false
+		}
+		days, s = n, rest
+	}
+	total := 0
+	parts := strings.Split(s, ":")
+	if len(parts) < 2 || len(parts) > 3 {
+		return 0, false
+	}
+	for _, part := range parts {
+		n, err := strconv.Atoi(part)
+		if err != nil {
+			return 0, false
+		}
+		total = total*60 + n
+	}
+	return time.Duration(days)*24*time.Hour + time.Duration(total)*time.Second, true
 }
 
 // done removes the watch's marker unless a later prompt owns it.

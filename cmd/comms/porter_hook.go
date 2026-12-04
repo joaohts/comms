@@ -220,6 +220,7 @@ func (a *app) permissionRequest(ctx context.Context, env porterEnv, in hookInput
 			record := auditRecord{Kind: porter.NotifyPermission, Agent: in.SessionID, Text: toolText(in, 300), Mode: "auto:present", Result: "ask"}
 			if settled {
 				record.Result = "terminal"
+				a.resumedAtTerminal(env, in, e, watch)
 			} else {
 				applyEvent(env.state, e) // still open and nobody was asked: let the status push go
 			}
@@ -240,6 +241,17 @@ func (a *app) permissionRequest(ctx context.Context, env porterEnv, in hookInput
 		applyEvent(env.state, porter.Event{Agent: in.SessionID, Harness: e.Harness, Kind: porter.KindPrompt})
 	}
 	return decision
+}
+
+// resumedAtTerminal records that the agent went on after its prompt was
+// answered at the terminal: no hook fires for that, and the agent would
+// otherwise read as needing the owner until its turn ends. A prompt replaced
+// by a later one is left alone: the later prompt owns the state.
+func (a *app) resumedAtTerminal(env porterEnv, in hookInput, e porter.Event, watch *promptWatch) {
+	if watch.settledBy() == settledSuperseded {
+		return
+	}
+	applyEvent(env.state, porter.Event{Agent: in.SessionID, Harness: e.Harness, Kind: porter.KindPrompt})
 }
 
 type approvalRouteKind int
@@ -345,6 +357,7 @@ func (a *app) askPhone(ctx context.Context, env porterEnv, in hookInput, mode st
 	case err != nil && out.ID != "" && ctx.Err() != nil && watch.settled():
 		// Withdrawn because the terminal answered.
 		out.State, record.Result = "cancelled", "terminal"
+		defer a.resumedAtTerminal(env, in, porter.Event{Harness: "claude"}, watch)
 	case err != nil:
 		record.Result, record.Error = "error", err.Error()
 		audit(env, record)
